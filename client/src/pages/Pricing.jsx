@@ -88,7 +88,11 @@ function Pricing() {
 
       handler:async function (response) {
         try {
-          const verifypay = await axios.post(ServerUrl + "/api/payment/verify" ,response , {withCredentials:true})
+          const verifypay = await axios.post(
+            ServerUrl + "/api/payment/verify",
+            { ...response, credits: plan.credits },
+            {withCredentials:true}
+          )
           dispatch(setUserData(verifypay.data.user))
           setPaymentSuccess({
             planName: plan.name,

@@ -1,5 +1,6 @@
 import genToken from "../config/token.js"
 import User from "../models/user.model.js"
+import { randomUUID } from "crypto"
 
 
 const getCookieOptions = () => {
@@ -18,14 +19,26 @@ export const googleAuth = async (req,res) => {
         if (!email || !name) {
             return res.status(400).json({message:"name and email are required"})
         }
-        let user = await User.findOne({email})
-        if(!user){
-            user = await User.create({
-                name , 
-                email
-            })
+        let user
+        try {
+            user = await User.findOne({email})
+            if(!user){
+                user = await User.create({
+                    name , 
+                    email
+                })
+            }
+        } catch (dbError) {
+            // Fallback login when DB is temporarily unavailable.
+            user = {
+                _id: `temp_${randomUUID()}`,
+                name,
+                email,
+                credits: 100,
+                isTemporary: true
+            }
         }
-        let token = await genToken(user._id)
+        let token = await genToken(user._id, { _id: user._id, name: user.name, email: user.email, credits: user.credits ?? 100, isTemporary: !!user.isTemporary })
         res.cookie("token" , token , getCookieOptions())
 
         return res.status(200).json(user)
@@ -41,12 +54,24 @@ export const googleAuth = async (req,res) => {
 export const guestAuth = async (req,res) => {
     try {
         const guestEmail = `guest_${Date.now()}@interviewiq.local`
-        const user = await User.create({
-            name: "Guest User",
-            email: guestEmail
-        })
+        let user
+        try {
+            user = await User.create({
+                name: "Guest User",
+                email: guestEmail
+            })
+        } catch (dbError) {
+            // Allow guest sessions even if DB is down.
+            user = {
+                _id: `temp_${randomUUID()}`,
+                name: "Guest User",
+                email: guestEmail,
+                credits: 100,
+                isTemporary: true
+            }
+        }
 
-        const token = await genToken(user._id)
+        const token = await genToken(user._id, { _id: user._id, name: user.name, email: user.email, credits: user.credits ?? 100, isTemporary: !!user.isTemporary })
         res.cookie("token", token, getCookieOptions())
 
         return res.status(200).json(user)

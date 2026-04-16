@@ -2,6 +2,18 @@ import Payment from "../models/payment.model.js";
 import User from "../models/user.model.js";
 import razorpay from "../services/razorpay.service.js";
 import crypto from "crypto"
+import genToken from "../config/token.js";
+import mongoose from "mongoose";
+
+const getCookieOptions = () => {
+  const isProduction = process.env.NODE_ENV === "production";
+  return {
+    httpOnly: true,
+    secure: isProduction,
+    sameSite: isProduction ? "none" : "lax",
+    maxAge: 7 * 24 * 60 * 60 * 1000,
+  };
+};
 
 export const createOrder = async (req,res) => {
     try {
@@ -18,14 +30,16 @@ export const createOrder = async (req,res) => {
 
     const order = await razorpay.orders.create(options)
 
-     await Payment.create({
-      userId: req.userId,
-      planId,
-      amount,
-      credits,
-      razorpayOrderId: order.id,
-      status: "created",
-    });
+    if (mongoose.Types.ObjectId.isValid(req.userId)) {
+      await Payment.create({
+        userId: req.userId,
+        planId,
+        amount,
+        credits,
+        razorpayOrderId: order.id,
+        status: "created",
+      });
+    }
 
     return res.json(order);
 
@@ -58,7 +72,27 @@ export const verifyPayment = async (req,res) => {
       return res.status(400).json({ message: "Invalid payment signature" });
     }
 
-     const payment = await Payment.findOne({
+    // Temporary user flow when DB is unavailable.
+    if (req.authUser?.isTemporary || !mongoose.Types.ObjectId.isValid(req.userId)) {
+      const creditsToAdd = Number(req.body.credits || 0);
+      if (!creditsToAdd) {
+        return res.status(400).json({ message: "credits are required for temporary users" });
+      }
+      const updatedUser = {
+        ...req.authUser,
+        credits: Number(req.authUser?.credits || 0) + creditsToAdd,
+        isTemporary: true,
+      };
+      const token = await genToken(req.userId, updatedUser);
+      res.cookie("token", token, getCookieOptions());
+      return res.json({
+        success: true,
+        message: "Payment verified and credits added",
+        user: updatedUser,
+      });
+    }
+
+    const payment = await Payment.findOne({
       razorpayOrderId: razorpay_order_id,
     });
 
@@ -70,12 +104,10 @@ export const verifyPayment = async (req,res) => {
       return res.json({ message: "Already processed" });
     }
 
-    // Update payment record
     payment.status = "paid";
     payment.razorpayPaymentId = razorpay_payment_id;
     await payment.save();
 
-    // Add credits to user
     const updatedUser = await User.findByIdAndUpdate(payment.userId, {
       $inc: { credits: payment.credits }
     },{new:true});
@@ -107,21 +139,32 @@ export const testPaymentSuccess = async (req,res) => {
       const fakeOrderId = `fake_order_${Date.now()}`
       const fakePaymentId = `fake_pay_${Date.now()}`
 
-      await Payment.create({
-        userId: req.userId,
-        planId,
-        amount,
-        credits,
-        razorpayOrderId: fakeOrderId,
-        razorpayPaymentId: fakePaymentId,
-        status: "paid",
-      })
+      let updatedUser;
+      if (req.authUser?.isTemporary || !mongoose.Types.ObjectId.isValid(req.userId)) {
+        updatedUser = {
+          ...req.authUser,
+          credits: Number(req.authUser?.credits || 0) + Number(credits),
+          isTemporary: true,
+        };
+        const token = await genToken(req.userId, updatedUser);
+        res.cookie("token", token, getCookieOptions());
+      } else {
+        await Payment.create({
+          userId: req.userId,
+          planId,
+          amount,
+          credits,
+          razorpayOrderId: fakeOrderId,
+          razorpayPaymentId: fakePaymentId,
+          status: "paid",
+        })
 
-      const updatedUser = await User.findByIdAndUpdate(
-        req.userId,
-        { $inc: { credits } },
-        { new: true }
-      )
+        updatedUser = await User.findByIdAndUpdate(
+          req.userId,
+          { $inc: { credits } },
+          { new: true }
+        )
+      }
 
       return res.status(200).json({
         success: true,

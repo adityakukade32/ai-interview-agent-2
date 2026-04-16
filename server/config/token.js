@@ -1,8 +1,12 @@
 import jwt from "jsonwebtoken"
 
-const genToken = async (userId) => {
+const genToken = async (userId, user = null) => {
     try {
-        const token = jwt.sign({userId} , process.env.JWT_SECRET , {expiresIn:"7d"})
+        const payload = { userId }
+        if (user) {
+            payload.user = user
+        }
+        const token = jwt.sign(payload , process.env.JWT_SECRET , {expiresIn:"7d"})
 return token
     } catch (error) {
         console.log(error)
